@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         Epic Games Playtime
 // @namespace    local.epic-playtime
-// @version      1.0.0
+// @version      1.0.1
 // @description  View Epic-reported PC game playtime directly on your Epic account page.
 // @match        https://www.epicgames.com/account/*
 // @match        https://www.epicgames.com/account
+// @match        https://accounts.epicgames.com/account/*
+// @match        https://accounts.epicgames.com/account
 // @grant        GM_xmlhttpRequest
+// @connect      www.epicgames.com
 // @connect      account-public-service-prod03.ol.epicgames.com
 // @connect      library-service.live.use1a.on.epicgames.com
 // @run-at       document-idle
@@ -59,6 +62,25 @@
   }
 
   async function getCode() {
+    // Account settings may live on a different Epic origin from the OAuth page.
+    if (location.origin !== AUTH.origin) {
+      return new Promise((resolve, reject) => {
+        const fail = () => reject(new Error('Authorization unavailable.'));
+        GM_xmlhttpRequest({
+          method: 'GET', url: AUTH.href, headers: {Accept: 'application/json'},
+          anonymous: false, redirect: 'error', timeout,
+          onload(response) {
+            if (response.status !== 200 || (response.finalUrl && response.finalUrl !== AUTH.href)) return fail();
+            try {
+              const {authorizationCode} = JSON.parse(response.responseText);
+              if (!validCode(authorizationCode)) return fail();
+              resolve(authorizationCode);
+            } catch { fail(); }
+          },
+          onerror: fail, ontimeout: fail, onabort: fail,
+        });
+      });
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
