@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Epic Games Playtime
 // @namespace    local.epic-playtime
-// @version      1.0.1
+// @version      1.0.2
 // @description  View Epic-reported PC game playtime directly on your Epic account page.
 // @match        https://www.epicgames.com/account/*
 // @match        https://www.epicgames.com/account
@@ -36,6 +36,16 @@
 
   // Only call fixed Epic endpoints. No storage, telemetry, external libraries,
   // raw response logging, account passwords, or background refreshes.
+  function describeApiError(stage, status, body) {
+    let code = '';
+    try {
+      const parsed = JSON.parse(body);
+      const candidate = parsed.errorCode || parsed.error;
+      if (typeof candidate === 'string' && (/^errors\.com\.epicgames\.[a-z_.]{1,120}$/.test(candidate) || /^(invalid_grant|invalid_client|invalid_request|unauthorized_client|access_denied|unsupported_grant_type|invalid_scope)$/.test(candidate))) code = candidate;
+    } catch {}
+    return `${stage}: HTTP ${status}${code ? ` (${code})` : ''}.`;
+  }
+
   function request(url, {method = 'GET', headers = {}, data} = {}) {
     if (url !== TOKEN && !url.startsWith(`${LIBRARY}/`)) {
       return Promise.reject(new Error('Unexpected request destination.'));
@@ -49,7 +59,8 @@
             reject(new Error('Unexpected API redirect.')); return;
           }
           if (response.status < 200 || response.status >= 300) {
-            reject(new Error(`Epic API returned HTTP ${response.status}.`)); return;
+            const stage = url === TOKEN ? 'Token exchange' : url.startsWith(`${LIBRARY}/playtime/`) ? 'Playtime request' : 'Library metadata';
+            reject(new Error(describeApiError(stage, response.status, response.responseText))); return;
           }
           try { resolve(JSON.parse(response.responseText)); }
           catch { reject(new Error('Epic returned a non-JSON response.')); }
@@ -186,7 +197,7 @@
   fallbackLink.href = LOGIN.href; fallbackLink.target = '_blank'; fallbackLink.rel = 'noopener noreferrer';
   const fallback = make('button', 'Enter code manually');
   const manual = make('div'); manual.hidden = true;
-  manual.append(make('p', 'If automatic login fails, open Epic’s authorization page, copy only its authorizationCode, then enter it here. Never share it with anyone.', 'muted'), fallbackLink, document.createTextNode(' '), fallback);
+  manual.append(make('p', 'If automatic login fails, open Epic’s authorization page and obtain a fresh authorizationCode. Codes are single-use. Enter only the code here; never share it with anyone.', 'muted'), fallbackLink, document.createTextNode(' '), fallback);
   actions.append(load);
   const status = make('p', '', 'status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const content = make('div');
