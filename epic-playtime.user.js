@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Epic Games Playtime
 // @namespace    local.epic-playtime
-// @version      1.0.2
+// @version      1.0.3
 // @description  View Epic-reported PC game playtime directly on your Epic account page.
 // @match        https://www.epicgames.com/account/*
 // @match        https://www.epicgames.com/account
@@ -46,14 +46,27 @@
     return `${stage}: HTTP ${status}${code ? ` (${code})` : ''}.`;
   }
 
-  function request(url, {method = 'GET', headers = {}, data} = {}) {
+  let apiAnonymous = true;
+  function clientProbeResult(message) {
+    if (/\b(?:errors\.com\.epicgames\.account\.oauth\.(?:authorization_code_not_found|single_use_code_not_found)|invalid_grant)\b/.test(message)) return 'Client accepted; dummy code rejected as expected';
+    if (/\b(?:errors\.com\.epicgames\.common\.oauth\.invalid_client|errors\.com\.epicgames\.account\.invalid_client_credentials|invalid_client)\b/.test(message)) return 'Client rejected';
+    return message;
+  }
+  function selectProbeTransport(normal, alternate) {
+    const accepted = 'Client accepted; dummy code rejected as expected';
+    if (normal === accepted) return true;
+    if (alternate === accepted) return false;
+    return null;
+  }
+
+  function request(url, {method = 'GET', headers = {}, data, anonymous = apiAnonymous} = {}) {
     if (url !== TOKEN && !url.startsWith(`${LIBRARY}/`)) {
       return Promise.reject(new Error('Unexpected request destination.'));
     }
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method, url, headers: {Accept: 'application/json', ...headers}, data,
-        anonymous: true, redirect: 'error', timeout,
+        anonymous, redirect: 'error', timeout,
         onload(response) {
           if (response.finalUrl && response.finalUrl !== url) {
             reject(new Error('Unexpected API redirect.')); return;
@@ -196,9 +209,11 @@
   const fallbackLink = make('a', 'Open Epic authorization page');
   fallbackLink.href = LOGIN.href; fallbackLink.target = '_blank'; fallbackLink.rel = 'noopener noreferrer';
   const fallback = make('button', 'Enter code manually');
+  const testClient = make('button', 'Test API client');
+  testClient.title = 'Tests Epic client authentication with a dummy code, once without cookies and once allowing Epic cookies. No personal authorization code is used.';
   const manual = make('div'); manual.hidden = true;
   manual.append(make('p', 'If automatic login fails, open Epic’s authorization page and obtain a fresh authorizationCode. Codes are single-use. Enter only the code here; never share it with anyone.', 'muted'), fallbackLink, document.createTextNode(' '), fallback);
-  actions.append(load);
+  actions.append(load, testClient);
   const status = make('p', '', 'status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const content = make('div');
   const footer = make('p', 'Requests go only to Epic. No tokens are stored by this script.', 'muted foot');
@@ -243,7 +258,7 @@
 
   async function run(manualCode) {
     if (busy) return;
-    busy = true; load.disabled = fallback.disabled = true; manual.hidden = true;
+    busy = true; load.disabled = fallback.disabled = testClient.disabled = true; manual.hidden = true;
     rows = []; content.replaceChildren();
     let code = manualCode;
     let session;
@@ -268,9 +283,44 @@
       manual.hidden = false;
     } finally {
       code = undefined; manualCode = undefined; session = undefined;
-      busy = false; load.disabled = fallback.disabled = false; load.textContent = 'Refresh playtime';
+      busy = false; load.disabled = fallback.disabled = testClient.disabled = false; load.textContent = 'Refresh playtime';
     }
   }
+  // Use an intentionally invalid code to isolate client authentication without
+  // consuming a real authorization code. No account token or response body is logged.
+  async function probeClient(anonymous) {
+    try {
+      await request(TOKEN, {
+        method: 'POST', anonymous,
+        headers: {
+          Authorization: `Basic ${btoa(`${CLIENT}:${SECRET}`)}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        data: new URLSearchParams({
+          grant_type: 'authorization_code', code: '00000000000000000000000000000000', token_type: 'eg1',
+        }).toString(),
+      });
+      return 'Unexpected success with dummy code';
+    } catch (error) {
+      return clientProbeResult(error instanceof Error ? error.message : 'Unknown error');
+    }
+  }
+  testClient.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true; load.disabled = fallback.disabled = testClient.disabled = true;
+    try {
+      setStatus('Testing client authentication without a real authorization code…');
+      const normal = await probeClient(true);
+      setStatus('Testing alternate request mode…');
+      const alternate = await probeClient(false);
+      const selected = selectProbeTransport(normal, alternate);
+      if (selected !== null) apiAnonymous = selected;
+      setStatus(`Anonymous: ${normal}. Standard: ${alternate}. ${selected === null ? 'No working mode confirmed.' : 'Selected ' + (selected ? 'anonymous' : 'standard') + ' mode for this page. Click Refresh playtime to retry with a fresh authorization code.'}`, selected === null);
+      manual.hidden = false;
+    } finally {
+      busy = false; load.disabled = fallback.disabled = testClient.disabled = false;
+    }
+  });
   load.addEventListener('click', () => void run());
   fallback.addEventListener('click', () => {
     if (busy) return;
